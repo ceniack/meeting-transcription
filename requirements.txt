@@ -1,0 +1,9 @@
+--find-links https://k2-fsa.github.io/sherpa/onnx/cuda.html
+fastapi
+uvicorn[standard]
+python-multipart
+faster-whisper
+av==14.2.0  # faster-whisper 1.2.1 passes metadata_errors, removed in PyAV 15+; 14.2.0 has a py3.12 wheel
+ollama
+sherpa-onnx==2.0.4+cuda12.cudnn9.onnxruntime1.28.2  # GPU build (CUDA 12 + cuDNN 9, matches the base image)
+httpx  # direct Ollama API reads (local-only model check)

@@ -1,0 +1,213 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Transcribe</title>
+<style>
+  :root { --bg:#fafafa; --fg:#1a1a1a; --muted:#666; --card:#fff; --border:#ddd; --accent:#2b59c3; }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg:#161616; --fg:#e8e8e8; --muted:#999; --card:#1f1f1f; --border:#333; --accent:#7aa2f7; }
+  }
+  body { margin:0; background:var(--bg); color:var(--fg); font:16px/1.5 system-ui, sans-serif; }
+  main { max-width:820px; margin:0 auto; padding:32px 16px; }
+  h1 { font-size:1.5rem; margin:0 0 24px; }
+  section { background:var(--card); border:1px solid var(--border); border-radius:8px; padding:16px; }
+  textarea { width:100%; box-sizing:border-box; min-height:360px; margin:16px 0 12px; background:var(--bg); color:var(--fg);
+             border:1px solid var(--border); border-radius:6px; padding:10px; font:inherit; resize:vertical; }
+  button { background:var(--accent); color:#fff; border:0; border-radius:6px; padding:8px 16px; font:inherit; cursor:pointer; }
+  button:disabled { opacity:.5; cursor:default; }
+  select { background:var(--bg); color:var(--fg); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font:inherit; }
+  .row { display:flex; gap:12px; align-items:center; flex-wrap:wrap; }
+  .status { color:var(--muted); font-size:.9rem; }
+  .bar { display:grid; grid-template-columns:10em 1fr 3.5em; gap:12px; align-items:center; font-size:.9rem; margin:4px 0; }
+  .bar progress { width:100%; height:12px; accent-color:var(--accent); }
+  .bar span:last-child { text-align:right; font-variant-numeric:tabular-nums; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Transcribe</h1>
+  <section>
+    <div class="row">
+      <input type="file" id="file" accept="audio/*,video/*">
+      <button id="transcribeBtn">Transcribe</button>
+    </div>
+    <div class="row" style="margin-top:12px">
+      <label><input type="checkbox" id="speakers" checked> Separate speakers</label>
+      <label>Number of speakers <input type="number" id="numSpeakers" min="0" max="20" value="0" style="width:4em">
+        <span class="status">(0 = auto; set it if you know, it's more accurate)</span></label>
+    </div>
+    <div id="progress" hidden style="margin-top:12px">
+      <div class="bar"><span>Uploading</span><progress id="pUpload" max="1" value="0"></progress><span id="tUpload">0%</span></div>
+      <div class="bar"><span>Transcribing</span><progress id="pTranscribe" max="1" value="0"></progress><span id="tTranscribe">0%</span></div>
+      <div class="bar" id="speakersBar"><span>Separating speakers</span><progress id="pSpeakers" max="1" value="0"></progress><span id="tSpeakers">0%</span></div>
+    </div>
+    <div class="status" id="status" style="margin-top:8px"></div>
+    <textarea id="transcript" placeholder="Transcript appears here (editable)."></textarea>
+    <div class="row">
+      <button id="copyBtn">Copy</button>
+      <button id="downloadBtn">Download .txt</button>
+      <button id="summarizeBtn">Summarize</button>
+    </div>
+  </section>
+  <section style="margin-top:16px">
+    <div class="row">
+      <strong>Summary</strong>
+      <label>Model <select id="model"><option value="">Loading…</option></select></label>
+      <span class="status" id="sStatus"></span>
+    </div>
+    <textarea id="summary" style="min-height:200px" placeholder="Summary appears here (editable)."></textarea>
+    <button id="copySummaryBtn">Copy summary</button>
+  </section>
+</main>
+<script>
+const $ = id => document.getElementById(id);
+let baseName = "transcript";
+
+$("transcribeBtn").onclick = async () => {
+  const f = $("file").files[0];
+  if (!f) { $("status").textContent = "Choose a file first."; return; }
+  baseName = f.name.replace(/\.[^.]+$/, "") || "transcript";
+  const form = new FormData();
+  form.append("file", f);
+  form.append("speakers", $("speakers").checked);
+  form.append("num_speakers", $("numSpeakers").value || 0);
+  $("transcribeBtn").disabled = true;
+  ["Upload", "Transcribe", "Speakers"].forEach(k => setBar(k, 0));
+  $("speakersBar").hidden = !$("speakers").checked;
+  $("progress").hidden = false;
+  $("status").textContent = "Uploading…";
+  const t0 = Date.now();
+  try {
+    const { job_id } = await upload(form);
+    setBar("Upload", 1);
+    const r = await pollJob(job_id, t0);
+    $("transcript").value = r.text;
+    const secs = Math.round((Date.now() - t0) / 1000);
+    $("status").textContent = `Done in ${fmt(secs)} · ${Math.round(r.duration / 60)} min audio · language: ${r.language}`;
+  } catch (e) {
+    $("status").textContent = "Error: " + e.message;
+  } finally {
+    $("transcribeBtn").disabled = false;
+  }
+};
+
+function setBar(key, frac) {
+  $("p" + key).value = frac;
+  $("t" + key).textContent = Math.floor(frac * 100) + "%";
+}
+
+function fmt(secs) {
+  secs = Math.max(0, Math.round(secs));
+  const m = Math.floor(secs / 60), s = secs % 60;
+  return m ? `${m}m ${String(s).padStart(2, "0")}s` : `${s}s`;
+}
+
+// XMLHttpRequest, not fetch: only XHR reports upload progress.
+function upload(form) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/transcribe");
+    xhr.upload.onprogress = e => { if (e.lengthComputable) setBar("Upload", e.loaded / e.total); };
+    xhr.onload = () => {
+      let body = {};
+      try { body = JSON.parse(xhr.responseText); } catch {}
+      xhr.status < 300 ? resolve(body) : reject(new Error(body.detail || `HTTP ${xhr.status}`));
+    };
+    xhr.onerror = () => reject(new Error("Upload failed (network error)."));
+    xhr.send(form);
+  });
+}
+
+const STAGES = { queued: "Starting…", decoding: "Reading audio…", transcribing: "Transcribing", speakers: "Separating speakers" };
+
+async function pollJob(id, t0) {
+  let stageStart = Date.now(), lastStage = null;
+  while (true) {
+    await new Promise(r => setTimeout(r, 1000));
+    const res = await fetch(`/jobs/${id}`);
+    const j = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(j.detail || `HTTP ${res.status}`);
+    setBar("Transcribe", j.transcribe_pct);
+    setBar("Speakers", j.speakers_pct);
+    if (j.stage === "done") return j.result;
+    if (j.stage === "error") throw new Error(j.error);
+
+    if (j.stage !== lastStage) { lastStage = j.stage; stageStart = Date.now(); }
+    const pct = j.stage === "transcribing" ? j.transcribe_pct : j.stage === "speakers" ? j.speakers_pct : 0;
+    const stageElapsed = (Date.now() - stageStart) / 1000;
+    // Rough time left for the current step only (the next step isn't predictable yet).
+    const left = pct > 0.02 ? ` · about ${fmt(stageElapsed / pct * (1 - pct))} left in this step` : "";
+    $("status").textContent = `${STAGES[j.stage] || j.stage} · ${fmt((Date.now() - t0) / 1000)} elapsed${left}`;
+  }
+}
+
+$("copyBtn").onclick = async () => {
+  await navigator.clipboard.writeText($("transcript").value);
+  $("status").textContent = "Copied.";
+};
+
+$("summarizeBtn").onclick = async () => {
+  const transcript = $("transcript").value;
+  if (!transcript.trim()) { $("sStatus").textContent = "Transcript is empty."; return; }
+  $("summarizeBtn").disabled = true;
+  $("sStatus").textContent = "Summarizing… (first run loads the model)";
+  const t0 = Date.now();
+  try {
+    const res = await fetch("/summarize", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ transcript, model: $("model").value || null }),
+    });
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    $("summary").value = r.summary;
+    $("sStatus").textContent = `Done in ${Math.round((Date.now() - t0) / 1000)}s`;
+  } catch (e) {
+    $("sStatus").textContent = "Error: " + e.message;
+  } finally {
+    $("summarizeBtn").disabled = false;
+  }
+};
+
+// Summary model list: loaded on page open and refreshed whenever you return to this tab,
+// so models pulled in Ollama meanwhile show up. The last choice is remembered.
+let modelList = null;
+async function loadModels() {
+  const sel = $("model");
+  try {
+    const res = await fetch("/models");
+    const r = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(r.detail || `HTTP ${res.status}`);
+    if (JSON.stringify(r.models) === modelList) return;  // unchanged: don't disturb the dropdown
+    modelList = JSON.stringify(r.models);
+    const keep = sel.value || localStorage.getItem("summaryModel") || r.default;
+    sel.replaceChildren(...(r.models.length ? r.models.map(m => new Option(m, m)) : [new Option("No models in Ollama", "")]));
+    sel.value = r.models.includes(keep) ? keep : (r.default || "");
+  } catch (e) {
+    modelList = null;
+    sel.replaceChildren(new Option("Ollama unavailable", ""));
+    $("sStatus").textContent = "Couldn't list models: " + e.message;
+  }
+}
+$("model").onchange = () => localStorage.setItem("summaryModel", $("model").value);
+window.addEventListener("focus", loadModels);
+loadModels();
+
+$("copySummaryBtn").onclick = async () => {
+  await navigator.clipboard.writeText($("summary").value);
+  $("sStatus").textContent = "Copied.";
+};
+
+$("downloadBtn").onclick = () => {
+  const blob = new Blob([$("transcript").value], { type: "text/plain" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = baseName + ".txt";
+  a.click();
+  URL.revokeObjectURL(a.href);
+};
+</script>
+</body>
+</html>

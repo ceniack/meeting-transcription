@@ -1,0 +1,24 @@
+services:
+  whisper:
+    build: .
+    ports:
+      - "8000:8000"
+    environment:
+      OLLAMA_HOST: http://host.docker.internal:11434  # Ollama app running on Windows
+      # SUMMARY_MODEL: gemma3:12b
+      # WHISPER_MODEL: large-v3-turbo   # tiny, base, small, medium, large-v3, large-v3-turbo
+      # WHISPER_DEVICE: cuda            # cpu if no NVIDIA GPU (also remove deploy: below)
+      DIARIZATION_PROVIDER: cpu         # speaker separation; measured 2x faster than cuda (36s vs 78s per 10 min)
+    volumes:
+      - whisper-models:/root/.cache/huggingface  # keeps the model between restarts
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: 1
+              capabilities: [gpu]
+    restart: unless-stopped
+
+volumes:
+  whisper-models:
